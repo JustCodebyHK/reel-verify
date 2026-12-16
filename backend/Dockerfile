@@ -35,9 +35,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy application code
 COPY app/ ./app/
 COPY scripts/ ./scripts/
-COPY models/ ./models/
 
-# Create necessary directories
+# Create models directory (models will be downloaded at runtime or mounted as volume)
 RUN mkdir -p /tmp /app/models
 
 # Expose port
