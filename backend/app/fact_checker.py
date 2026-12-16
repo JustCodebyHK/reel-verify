@@ -1,12 +1,13 @@
 """
-Active Fact-Checker using Verification Engine
-Replaces passive Google Fact Check API with active web verification.
+Fact-check adapter for the active verification engine.
+
+The engine evaluates extracted claims with the configured local LLM and
+external evidence. Its results are evidence-backed model assessments and
+should still be presented with their citations and confidence.
 """
-import os
 from typing import List
-from .schemas import ClaimVerification
+from .schemas import ClaimVerification, VerificationSource
 from .verification_engine import verify_claims_active
-from .vlm_analyzer import VLMContextAnalyzer
 
 
 # Global LLM instance (shared with VLM analyzer)
@@ -20,10 +21,7 @@ def set_verification_llm(llm):
 
 
 def verify_claims(claims: List[str]) -> List[ClaimVerification]:
-    """
-    Actively verify claims by searching web and using LLM reasoning.
-    Replaces passive Google Fact Check API lookup.
-    """
+    """Evaluate extracted claims with the active verification engine."""
     if not claims:
         return []
     
@@ -34,18 +32,23 @@ def verify_claims(claims: List[str]) -> List[ClaimVerification]:
         
         verifications = []
         for r in results:
-            # Extract source info for the response
-            source_title = None
-            source_url = None
-            if r.get("sources"):
-                source_title = r["sources"][0].get("title")
-                source_url = r["sources"][0].get("url")
-            
+            sources = [
+                VerificationSource(**source)
+                for source in r.get("sources", [])
+                if isinstance(source, dict)
+            ]
+            source_title = sources[0].title if sources else None
+            source_url = sources[0].url if sources else None
+
             verifications.append(ClaimVerification(
                 claim=r["claim"],
                 status=r["status"],
+                evidence_backed=bool(r.get("evidence_backed", False)),
+                confidence=r.get("confidence"),
+                reasoning=r.get("reasoning"),
                 source_title=source_title,
-                source_url=source_url
+                source_url=source_url,
+                sources=sources,
             ))
         
         print(f"[Verification Engine] Completed {len(verifications)} verifications")
@@ -57,9 +60,13 @@ def verify_claims(claims: List[str]) -> List[ClaimVerification]:
         return [
             ClaimVerification(
                 claim=claim,
-                status="Verification Error",
+                status="Insufficient Evidence",
+                confidence=0.0,
+                reasoning=(
+                    "The verification engine could not complete this assessment."
+                ),
                 source_title=None,
-                source_url=None
+                source_url=None,
             )
             for claim in claims
         ]

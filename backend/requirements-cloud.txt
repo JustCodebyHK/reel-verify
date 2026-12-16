@@ -1,0 +1,22 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.8.0
+python-multipart>=0.0.9
+yt-dlp>=2024.10.0
+opencv-python-headless>=4.10.0
+pillow>=10.4.0
+numpy>=1.26.4,<3
+torch>=2.4.0
+torchvision>=0.19.0
+transformers>=4.45.0
+huggingface_hub>=0.25.0
+requests>=2.32.0
+llama-cpp-python>=0.3.0
+httpx>=0.27.0
+
+# Runtime dependencies of openai-whisper. Triton is intentionally omitted on
+# the CPU Render image; Whisper only needs it for optional CUDA timing kernels.
+more-itertools>=10.0.0
+numba>=0.59.0
+tiktoken>=0.7.0
+tqdm>=4.66.0

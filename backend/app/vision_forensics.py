@@ -1,4 +1,6 @@
 from typing import List, Optional, Tuple
+import os
+import threading
 import cv2
 import numpy as np
 import torch
@@ -7,21 +9,65 @@ from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 
 class VisionForensicsEngine:
-    def __init__(self, model_dir: str = "./models/ai_image_detector"):
-        self.processor = AutoImageProcessor.from_pretrained(model_dir)
-        self.model = AutoModelForImageClassification.from_pretrained(model_dir)
-        self.model.eval()
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.model.to(self.device)
+    """Loads the image-forensics model lazily so /health can start independently."""
 
+    DEFAULT_MODEL_ID = "Ateeqq/ai-vs-human-image-detector"
+
+    def __init__(self, model_dir: Optional[str] = None):
+        self.model_dir = model_dir or os.getenv(
+            "AI_IMAGE_DETECTOR_PATH", "./models/ai_image_detector"
+        )
+        self.model_id = os.getenv("AI_IMAGE_DETECTOR_MODEL_ID", self.DEFAULT_MODEL_ID)
+        self.processor = None
+        self.model = None
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.fake_idx = 1
-        for idx, label in self.model.config.id2label.items():
-            if any(k in label.lower() for k in ("fake", "ai", "synthetic", "generated")):
-                self.fake_idx = int(idx)
-                break
-        print(f"[VisionForensics] Fake class index: {self.fake_idx}")
-        print(f"[VisionForensics] Labels: {self.model.config.id2label}")
-        print(f"[VisionForensics] WARNING: This model may have high false positive rates on compressed social media video")
+        self._model_lock = threading.RLock()
+
+    def is_provisioned(self) -> bool:
+        """Return whether all local detector artifacts are present."""
+        required_files = (
+            "config.json",
+            "preprocessor_config.json",
+            "model.safetensors",
+        )
+        return all(
+            os.path.isfile(os.path.join(self.model_dir, name))
+            and os.path.getsize(os.path.join(self.model_dir, name)) > 0
+            for name in required_files
+        )
+
+    def _ensure_loaded(self) -> None:
+        with self._model_lock:
+            if self.model is not None and self.processor is not None:
+                return
+
+            # Prefer a locally provisioned model. Otherwise load directly from
+            # the Hugging Face repository for local development.
+            source = self.model_dir
+            if not self.is_provisioned():
+                source = self.model_id
+                print(f"[VisionForensics] Local model not found; loading {source}")
+
+            self.processor = AutoImageProcessor.from_pretrained(source)
+            self.model = AutoModelForImageClassification.from_pretrained(source)
+            self.model.eval()
+            self.model.to(self.device)
+
+            self.fake_idx = 1
+            for idx, label in self.model.config.id2label.items():
+                if any(
+                    keyword in label.lower()
+                    for keyword in ("fake", "ai", "synthetic", "generated")
+                ):
+                    self.fake_idx = int(idx)
+                    break
+            print(f"[VisionForensics] Fake class index: {self.fake_idx}")
+            print(f"[VisionForensics] Labels: {self.model.config.id2label}")
+            print(
+                "[VisionForensics] WARNING: This model may have high false "
+                "positive rates on compressed social media video"
+            )
 
     def extract_keyframes(
         self, video_path: str, max_frames: int = 12, max_side: int = 480
@@ -87,12 +133,16 @@ class VisionForensicsEngine:
     def score_ai_generation(self, pil_frames: List[Image.Image]) -> Tuple[float, str]:
         if not pil_frames:
             return 0.0, "No frames extracted"
-        
-        inputs = self.processor(images=pil_frames, return_tensors="pt").to(self.device)
-        with torch.no_grad():
-            logits = self.model(**inputs).logits
-            probs = torch.softmax(logits, dim=-1)
-        scores = probs[:, self.fake_idx].cpu().numpy()
+
+        with self._model_lock:
+            self._ensure_loaded()
+            inputs = self.processor(images=pil_frames, return_tensors="pt").to(
+                self.device
+            )
+            with torch.no_grad():
+                logits = self.model(**inputs).logits
+                probs = torch.softmax(logits, dim=-1)
+            scores = probs[:, self.fake_idx].cpu().numpy()
         
         print(f"[VisionForensics] Per-frame AI scores: {[round(s, 3) for s in scores]}")
         

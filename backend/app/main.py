@@ -1,5 +1,8 @@
-import os
 import concurrent.futures
+import logging
+import os
+import threading
+from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from .schemas import ReelVerifyRequest, ReelVerifyResponse
@@ -10,6 +13,7 @@ from .vlm_analyzer import VLMContextAnalyzer
 from .fact_checker import verify_claims, set_verification_llm
 
 
+logger = logging.getLogger(__name__)
 app = FastAPI(title="Instagram Reel Authenticity Verifier", version="0.1.0")
 
 app.add_middleware(
@@ -28,21 +32,80 @@ set_verification_llm(vlm_analyzer.llm)
 
 # Thread pool for parallel I/O operations
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+try:
+    _max_concurrent_verifications = max(
+        1, int(os.getenv("MAX_CONCURRENT_VERIFICATIONS", "1"))
+    )
+except ValueError:
+    _max_concurrent_verifications = 1
+_verification_slots = threading.BoundedSemaphore(_max_concurrent_verifications)
+
+
+def _is_valid_instagram_url(url: str) -> bool:
+    """Accept only HTTP(S) Instagram reel/post URLs."""
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return False
+
+    hostname = (parsed.hostname or "").lower()
+    allowed_paths = ("/reel/", "/reels/", "/p/", "/tv/")
+    return (
+        parsed.scheme in ("http", "https")
+        and hostname in ("instagram.com", "www.instagram.com")
+        and parsed.path.startswith(allowed_paths)
+    )
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "vlm_device": vlm_analyzer.device}
+    return {
+        "status": "ok",
+        "vlm_device": vlm_analyzer.device,
+        "llm_enabled": vlm_analyzer.llm is not None,
+        "vision_model_loaded": forensics_engine.model is not None,
+        "whisper_model_loaded": transcriber.model is not None,
+    }
+
+
+@app.get("/ready")
+def ready():
+    """Report whether all deployment-critical model artifacts are available."""
+    checks = {
+        "llm_enabled": vlm_analyzer.llm is not None,
+        "gguf_model": vlm_analyzer.is_provisioned(),
+        "vision_model": forensics_engine.is_provisioned(),
+        "whisper_model": transcriber.is_provisioned(),
+    }
+    if all(checks.values()):
+        return {"status": "ready", "checks": checks}
+
+    raise HTTPException(
+        status_code=503,
+        detail={"status": "not_ready", "checks": checks},
+    )
 
 
 @app.post("/verify-reel", response_model=ReelVerifyResponse)
 def verify_reel(req: ReelVerifyRequest):
-    if "instagram.com" not in req.url.lower():
-        raise HTTPException(status_code=400, detail="URL must be a valid Instagram Reel or post link.")
+    if not _is_valid_instagram_url(req.url):
+        raise HTTPException(
+            status_code=400,
+            detail="URL must be a valid Instagram Reel or post link.",
+        )
+
+    if not _verification_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="The verifier is busy. Please retry in a short while.",
+        )
 
     video_path = None
     try:
-        video_path = download_reel(req.url, cookies_path=req.cookies_path)
+        video_path = download_reel(
+            req.url,
+            cookies_path=os.getenv("INSTAGRAM_COOKIES_PATH"),
+        )
         
         # Run frame extraction and audio transcription in PARALLEL
         future_frames = _executor.submit(
@@ -66,8 +129,15 @@ def verify_reel(req: ReelVerifyRequest):
             vlm_findings=vlm_findings,
             fact_checks=fact_checks,
         )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Verification failed: {exc}")
+    except Exception:
+        logger.exception("Reel verification failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Verification failed. Check that the Reel is public and retry.",
+        )
     finally:
-        if video_path and os.path.exists(video_path):
-            os.remove(video_path)
+        try:
+            if video_path and os.path.exists(video_path):
+                os.remove(video_path)
+        finally:
+            _verification_slots.release()

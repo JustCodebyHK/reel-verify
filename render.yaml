@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: reel-verifier-backend
+    runtime: docker
+    rootDir: .
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    region: oregon
+    plan: 2c-4g
+    numInstances: 1
+    disk:
+      name: reel-verifier-models
+      mountPath: /app/models
+      sizeGB: 10
+    envVars:
+      - key: GOOGLE_FACTCHECK_API_KEY
+        sync: false
+      - key: INSTAGRAM_COOKIES_PATH
+        sync: false
+      - key: KMP_DUPLICATE_LIB_OK
+        value: "TRUE"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: PYTHONDONTWRITEBYTECODE
+        value: "1"
+      - key: MODELS_ROOT
+        value: /app/models
+      - key: HF_HOME
+        value: /app/models/huggingface
+      - key: AI_IMAGE_DETECTOR_PATH
+        value: /app/models/ai_image_detector
+      - key: AI_IMAGE_DETECTOR_MODEL_ID
+        value: Ateeqq/ai-vs-human-image-detector
+      - key: WHISPER_MODEL
+        value: base
+      - key: WHISPER_DOWNLOAD_ROOT
+        value: /app/models/whisper
+      - key: QWEN_GGUF_REPO_ID
+        value: unsloth/Qwen3.5-2B-GGUF
+      - key: QWEN_GGUF_FILENAME
+        value: Qwen3.5-2B-IQ4_XS.gguf
+      - key: QWEN_GGUF_PATH
+        value: /app/models/qwen/Qwen3.5-2B-IQ4_XS.gguf
+      - key: QWEN_CONTEXT_SIZE
+        value: "4096"
+      - key: MAX_CONCURRENT_VERIFICATIONS
+        value: "1"
+    dockerCommand: /bin/sh /app/scripts/start.sh
+    healthCheckPath: /ready
+    autoDeployTrigger: commit

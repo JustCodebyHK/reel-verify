@@ -1,0 +1,32 @@
+# Git and CI metadata
+.git
+.github
+
+# Local Python environments and caches
+backend/.venv
+backend/**/__pycache__
+backend/**/*.py[cod]
+backend/.pytest_cache
+backend/.mypy_cache
+backend/.ruff_cache
+backend/.coverage
+backend/htmlcov
+
+# Large local/runtime artifacts
+backend/models
+backend/tmp
+backend/*.log
+
+# Frontend sources and build output are not part of the backend image
+mobile_app
+package.json
+package-lock.json
+check_tunnel.py
+
+# Local configuration and secrets
+**/.env
+**/.env.*
+!**/.env.example
+.idea
+.vscode
+.DS_Store

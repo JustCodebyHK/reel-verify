@@ -1,152 +1,259 @@
 # Deployment Guide
 
-## Overview
-This project consists of two main components:
-1. **Frontend**: Flutter Web App (Firebase Hosting)
-2. **Backend**: FastAPI with GPU support (Render)
+## Components
 
-## Prerequisites
-- Firebase project created
-- Render account with Docker support
-- Google Cloud project for Fact Check API
-- NVIDIA GPU (for local development) or Render GPU instance
+- **Backend:** FastAPI in a CPU Docker image, deployed to Render.
+- **Web client:** Flutter Web, deployed to Firebase Hosting.
+- **Android client:** Flutter APK/AAB built from the same client source.
 
-## Firebase Hosting (Flutter Web)
+The cloud backend uses CPU PyTorch. CUDA remains available for local development on
+the ASUS RTX 4050.
 
-### 1. Build Flutter Web App
-```bash
-cd mobile_app
-flutter build web --release --base-href "/"
+## 1. Render backend
+
+### Blueprint setup
+
+1. Open the Render Blueprint for this repository:
+   <https://render.com/deploy?repo=https://github.com/JustCodebyHK/reel-verify>
+2. Confirm the service values in `render.yaml`:
+   - Runtime: Docker
+   - Root Directory: `.`
+   - Dockerfile Path: `./backend/Dockerfile`
+   - Docker Context: `.`
+   - Docker Command: `/bin/sh /app/scripts/start.sh`
+   - Plan: `2c-4g`
+   - Disk: 10 GB mounted at `/app/models`
+   - Health Check Path: `/ready`
+3. Set `GOOGLE_FACTCHECK_API_KEY` to a newly rotated key, or leave it unset if
+   Google Fact Check results are not required. Wikipedia evidence retrieval does
+   not need a key.
+4. Deploy the service.
+
+The runtime start command runs `backend/scripts/setup_models.py` before
+starting Uvicorn. It downloads the visual detector, Whisper Base, and
+`Qwen3.5-2B-IQ4_XS.gguf` to `/app/models` on the persistent disk. The script is
+idempotent, so later deploys only verify existing files. Model provisioning
+must run at runtime: Render pre-deploy commands execute on separate compute and
+cannot write to the service's persistent disk.
+
+### Manual service setup
+
+If the service was created manually instead of through the Blueprint, use these
+settings:
+
+| Setting | Value |
+| --- | --- |
+| Runtime | Docker |
+| Root Directory | `.` |
+| Dockerfile Path | `./backend/Dockerfile` |
+| Docker Context | `.` |
+| Docker Command | `/bin/sh /app/scripts/start.sh` |
+| Health Check Path | `/ready` |
+| Instance | `2c-4g` |
+| Disk mount | `/app/models` (10 GB) |
+
+The Blueprint enables Render's native commit auto-deploy. Once the Blueprint is
+connected to this repository, each commit to `main` rebuilds the Docker image
+and starts the service with the model-provisioning command above. GitHub
+Actions validates the same commit independently, so no Render API token is
+required in GitHub.
+
+### Environment variables
+
+The Blueprint supplies these non-secret defaults:
+
+```env
+MODELS_ROOT=/app/models
+HF_HOME=/app/models/huggingface
+AI_IMAGE_DETECTOR_PATH=/app/models/ai_image_detector
+AI_IMAGE_DETECTOR_MODEL_ID=Ateeqq/ai-vs-human-image-detector
+WHISPER_MODEL=base
+WHISPER_DOWNLOAD_ROOT=/app/models/whisper
+QWEN_GGUF_REPO_ID=unsloth/Qwen3.5-2B-GGUF
+QWEN_GGUF_FILENAME=Qwen3.5-2B-IQ4_XS.gguf
+QWEN_GGUF_PATH=/app/models/qwen/Qwen3.5-2B-IQ4_XS.gguf
+QWEN_CONTEXT_SIZE=4096
+MAX_CONCURRENT_VERIFICATIONS=1
 ```
 
-### 2. Deploy to Firebase
+`GOOGLE_FACTCHECK_API_KEY` and `INSTAGRAM_COOKIES_PATH` are optional. The
+cookies path must refer to a server-side `cookies.txt`; client-supplied paths
+are ignored. Store all real values in Render's
+environment settings, never in Git.
+
+### Verify the deployment
+
+`/health` is the liveness endpoint. `/ready` is the Render readiness check and
+returns HTTP 503 until all required model artifacts are available:
+
+```bash
+curl https://<render-hostname>/health
+curl https://<render-hostname>/ready
+```
+
+Expected readiness response:
+
+```json
+{
+  "status": "ready",
+  "checks": {
+    "llm_enabled": true,
+    "gguf_model": true,
+    "vision_model": true,
+    "whisper_model": true
+  }
+}
+```
+
+The first start downloads roughly 2 GB of model files and can take several
+minutes. Later starts reuse the persistent disk. Qwen is loaded during service
+startup; the detector and Whisper remain lazily loaded on first use.
+
+## 2. Firebase Hosting (Flutter Web)
+
+Build the web client with the deployed Render URL:
+
 ```bash
 cd mobile_app
+flutter pub get
+flutter build web --release --base-href "/" \
+  --dart-define=API_BASE_URL=https://<render-hostname>
 firebase deploy --project=reel-verifier --only hosting
 ```
 
-**Live URL:** https://reel-verifier.web.app
+Live site: <https://reel-verifier.web.app>
 
-### Custom Domain (Optional)
-1. Go to Firebase Console > Hosting
-2. Add custom domain
-3. Follow DNS verification steps
+The default API URL in the client is
+`https://reel-verifier-backend.onrender.com`. If Render assigns a different
+hostname, always pass it with `--dart-define=API_BASE_URL=...` or set the
+`API_BASE_URL` GitHub Actions repository variable.
 
-## Render Backend Deployment
+## 3. Android APK and AAB
 
-### 1. Prerequisites
-- Render account with Docker support
-- GitHub repository connected to Render
-- GPU instance (at least 4GB VRAM)
-
-### 2. Environment Variables (Set in Render Dashboard)
-```
-GOOGLE_FACTCHECK_API_KEY=your_google_factcheck_api_key
-KMP_DUPLICATE_LIB_OK=TRUE
-PYTHONUNBUFFERED=1
-PYTHONDONTWRITEBYTECODE=1
+```bash
+cd mobile_app
+flutter pub get
+flutter build apk --release \
+  --dart-define=API_BASE_URL=https://<render-hostname>
+flutter build appbundle --release \
+  --dart-define=API_BASE_URL=https://<render-hostname>
 ```
 
-### 3. Deploy via Render Dashboard
-1. Connect GitHub repo to Render
-2. Create new **Web Service**
-3. Select **Docker** runtime
-4. Set Dockerfile path: `./backend/Dockerfile`
-4. Set build context: `./backend`
-5. Add environment variables
-6. Set health check path: `/health`
-7. Deploy
+Outputs:
 
-### 4. GPU Support on Render
-- Render GPU instances available on paid plans
-- Select instance with GPU (e.g., RTX 3090, A100)
-- Minimum 4GB VRAM recommended
+- APK: `mobile_app/build/app/outputs/flutter-apk/app-release.apk`
+- AAB: `mobile_app/build/app/outputs/bundle/release/app-release.aab`
 
-### 5. Environment Variables (Set in Render Dashboard)
-```
-GOOGLE_FACTCHECK_API_KEY=your_google_factcheck_api_key
-KMP_DUPLICATE_LIB_OK=TRUE
-PYTHONUNBUFFERED=1
-PYTHONDONTWRITEBYTECODE=1
+The application ID is `com.justcodebyhk.reelverifier`. Release builds use the
+upload key described by `mobile_app/android/key.properties`; that file and the
+`.jks` keystore are ignored by Git. A local backup of the generated upload key
+is stored outside the repository at:
+
+```text
+C:\Users\<user>\.android\reel-verifier-upload.jks
+C:\Users\<user>\.android\reel-verifier-key.properties
 ```
 
-## Local Development
+Back up these files before publishing. Release builds fail with a clear error
+if the upload-key properties or keystore are missing; they never silently fall
+back to debug signing. The Android project also disables Kotlin incremental
+compilation because Kotlin's cache cannot relativize source paths when the Pub
+cache and workspace are on different Windows drives.
 
-### Backend
+## 4. GitHub Actions
+
+`.github/workflows/ci-cd.yml` runs:
+
+1. Backend tests and a repository-root Docker build with a live container smoke test.
+2. Flutter analysis/tests and a web build.
+3. Firebase deployment when `FIREBASE_SERVICE_ACCOUNT` is configured.
+4. Signed Android APK/AAB artifacts on `main`.
+
+Render deploys commits natively through its connected Git repository. Required
+GitHub secret for Firebase deployment:
+
+```text
+FIREBASE_SERVICE_ACCOUNT
+```
+
+The signed Android CI job additionally requires:
+
+```text
+ANDROID_KEYSTORE_BASE64
+ANDROID_KEYSTORE_PASSWORD
+ANDROID_KEY_PASSWORD
+ANDROID_KEY_ALIAS
+```
+
+Optional repository variable:
+
+```text
+API_BASE_URL=https://<render-hostname>
+```
+
+Deployment steps are skipped with a notice when their credentials are absent,
+so validation jobs do not fail merely because optional deployment secrets have
+not been configured yet.
+
+## Local development
+
+### Backend with CUDA
+
 ```bash
 cd backend
-python -m venv venv
-source venv/bin/activate
+python -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements.txt
+python scripts/setup_models.py
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### Frontend (Flutter Web)
+Set `QWEN_GGUF_PATH` to the local GGUF file before starting the backend. See
+`backend/.env.example` for all paths.
+
+### Flutter
+
 ```bash
 cd mobile_app
-flutter run -d chrome --web-port 8080
+flutter run -d chrome --web-port 8080 \
+  --dart-define=API_BASE_URL=http://localhost:8000
 ```
 
-## CI/CD Pipeline
+## Verification behavior
 
-### GitHub Actions Workflow
-The `.github/workflows/ci-cd.yml` handles:
-1. Backend tests & Docker build
-2. Flutter web build
-3. Deploy to Firebase Hosting (on main branch)
-4. Deploy backend to Render (on main branch)
-
-### Required GitHub Secrets
-```
-RENDER_SERVICE_ID     # From Render dashboard
-RENDER_API_KEY        # From Render account settings
-FIREBASE_SERVICE_ACCOUNT  # JSON key from Firebase project settings
-```
-
-## Environment Variables
-
-### Backend (.env)
-```env
-GOOGLE_FACTCHECK_API_KEY=your_key_here
-KMP_DUPLICATE_LIB_OK=TRUE
-PYTHONUNBUFFERED=1
-PYTHONDONTWRITEBYTECODE=1
-```
-
-### Flutter (lib/main.dart)
-```dart
-static const String backendBaseUrl = 'https://your-backend-url.onrender.com';
-```
-
-## Health Checks
-- **Backend**: `GET /health` → `{"status": "ok", "vlm_device": "cuda"}`
-- **Frontend**: Loads at root URL
-
-## Monitoring
-- Render: Built-in metrics (CPU, Memory, GPU)
-- Firebase: Analytics, Performance, Crashlytics
-- Logs: Render logs, Firebase Hosting logs
+- The visual detector is a probabilistic heuristic and can be wrong on heavily
+  compressed social-media video.
+- The verifier transcribes speech, extracts concrete claims, retrieves external
+  evidence, and asks the local Qwen model to assess whether the evidence
+  supports or contradicts each claim.
+- Claim results include their reasoning and source URLs. The API marks each
+  result as `evidence_backed` only when retrieved evidence supports a concrete
+  verdict. Without external evidence, the verdict is forced to `Insufficient
+  Evidence`, confidence is capped, and the UI labels it as a model assessment
+  rather than an independently verified finding.
+- The current free Wikipedia retrieval path is useful for general facts but is
+  not comprehensive for breaking news. A rotated Google Fact Check key adds
+  additional fact-check reviews where available.
 
 ## Troubleshooting
 
-### Backend Issues
-1. GPU not detected: Check `nvidia-smi` in container
-2. OOM errors: Reduce batch size, use smaller models
-3. Timeout: Increase Cloudflare/Render timeout limits
+### Render
 
-### Frontend Issues
-1. CORS errors: Ensure backend CORS allows Firebase domain
-2. API calls failing: Check network tab for failed requests
-3. Build errors: Run `flutter clean && flutter pub get`
+- **`/scripts: not found`**: the Docker context must be the repository root.
+- **Readiness check fails**: inspect Render logs and confirm the disk is mounted
+  at `/app/models`, the start command ran `scripts/setup_models.py`, and the
+  expected model artifacts are present.
+- **Model out of memory**: keep one worker, use the `2c-4g` plan, and retain
+  `QWEN_CONTEXT_SIZE=4096`.
+- **Instagram download fails**: Instagram may require fresh cookies for some
+  posts. Supply a valid `cookies.txt` through the backend environment rather
+  than committing it.
 
-## Scaling Considerations
-- **Backend**: Horizontal scaling with multiple workers
-- **GPU**: One worker per GPU
-- **Queue**: Add Redis + Celery for async processing
-- **CDN**: Firebase Hosting includes global CDN
+### Flutter/Firebase
 
-## Cost Optimization
-- **Render**: Use spot instances for dev
-- **Firebase**: Free tier generous for hosting
-- **Models**: Quantize models (INT4/INT8) for smaller size
-- **Caching**: Add Redis for repeated queries
+- **API calls fail**: rebuild with the exact Render hostname in
+  `API_BASE_URL`; Firebase does not rewrite API paths.
+- **CORS error**: confirm the backend still allows the Firebase origin and that
+  the URL uses HTTPS.
+- **Android Kotlin cache error**: run `flutter clean`, stop Gradle daemons, and
+  rebuild with the checked-in `gradle.properties` setting.

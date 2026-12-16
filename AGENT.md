@@ -1,52 +1,94 @@
 # AGENT.md — Instagram Reel Authenticity & Fact-Verification App
 
-## 1. Project Overview & Core Objective
-Build a cross-platform mobile + local-first AI verification system that determines the authenticity of Instagram Reels.
-- **Primary Workflow:** A user watches a Reel in Instagram -> taps **Share** -> selects this app from the OS Share Sheet -> the app sends the Reel URL to a FastAPI backend -> the backend downloads the video, runs a multi-modal AI forensic & claim-extraction pipeline, cross-checks claims against live fact-check/web sources, and returns a structured, multi-signal authenticity report.
-- **Design Philosophy:** Never reduce authenticity to a single opaque "True/False" binary. Present three transparent trust pillars:
-  1. **Visual Forensics Score** (AI-generated video / deepfake probability).
-  2. **Audio & On-Screen Data Extraction** (transcript + OCR of charts, statistics, news tickers, dates).
-  3. **Fact-Check & Context Grounding** (claim verification backed by external links and audio-visual consistency checks).
+## 1. Project objective
 
----
+Build a cross-platform verifier for public Instagram Reels. A user shares a Reel
+URL with the app; the FastAPI backend downloads the video, extracts visual and
+audio signals, verifies concrete transcript claims against retrieved sources,
+and returns a structured multi-signal report.
 
-## 2. Target Hardware & Runtime Constraints
-The backend MUST run locally with zero paid cloud GPU dependencies and auto-adapt to two target Windows developer machines:
-1. **Primary Dev / Demo Machine (Lenovo ThinkPad `20TA00J2IG`):**
-   - **CPU:** 11th Gen Intel Core i5-1135G7 (4C/8T)
-   - **RAM:** 16.0 GB DDR4 (15.7 GB usable)
-   - **GPU:** Integrated Intel Iris Xe Graphics (no discrete VRAM)
-   - **Mandatory Runtime Optimization:** Use **OpenVINO INT4** (`device="GPU"` targeting Iris Xe, fallback `"CPU"`) for the Vision-Language Model and **CTranslate2 INT8** on CPU for Whisper. Do **NOT** use raw BF16 weights or unquantized PyTorch VLMs on this machine.
-2. **Secondary High-Speed Host (ASUS ROG Strix G16):**
-   - **CPU:** 13th Gen Intel Core i7-13650HX | **GPU:** NVIDIA RTX 4050 Laptop (6 GB VRAM) | **RAM:** 16 GB
-   - **Runtime Optimization:** CUDA acceleration (`Q8_0` or `Q4_K_M` GGUF / 4-bit quantized weights) keeping total VRAM under 5.2 GB.
+The report keeps three trust pillars separate:
 
----
+1. **Visual forensics score** — a probabilistic AI-generated-image/deepfake
+   signal from sampled video frames.
+2. **Audio and text extraction** — a Whisper transcript, plus OCR when an OCR
+   capability is available.
+3. **Fact-check and context grounding** — evidence-aware claim verdicts with
+   reasoning, confidence, source excerpts, and source URLs.
 
-## 3. Repository Structure
-Scaffold and maintain the following directory layout:
+Never present the visual score or an unsupported model answer as an independent
+fact-check. A claim is evidence-backed only when retrieved sources support a
+concrete verdict; otherwise report `Insufficient Evidence`.
+
+## 2. Runtime constraints
+
+The backend runs locally without a paid cloud GPU and adapts to two target
+Windows developer machines:
+
+1. **Primary dev/demo host (Lenovo ThinkPad `20TA00J2IG`)**
+   - CPU: 11th Gen Intel Core i5-1135G7 (4C/8T)
+   - RAM: 16 GB
+   - GPU: integrated Intel Iris Xe
+   - Runtime: CPU GGUF inference with a small quantized Qwen model and CPU
+     Whisper.
+2. **Secondary host (ASUS ROG Strix G16)**
+   - CPU: 13th Gen Intel Core i7-13650HX
+   - GPU: NVIDIA RTX 4050 Laptop (6 GB VRAM)
+   - RAM: 16 GB
+   - Runtime: CUDA-offloaded quantized Qwen GGUF inference, keeping total VRAM
+     under 5.2 GB.
+
+The cloud deployment intentionally uses CPU-only PyTorch and a smaller quantized
+Qwen GGUF model. The current analyzer is text-only; visual conclusions come from
+the dedicated image-forensics detector, and on-screen OCR is an optional future
+capability rather than a claimed current output.
+
+## 3. Repository map
 
 ```text
 reel-verifier/
 ├── AGENT.md
+├── render.yaml                       # Render Blueprint
+├── DEPLOYMENT.md                     # Deployment and recovery guide
 ├── backend/
 │   ├── app/
-│   │   ├── main.py                  # FastAPI entrypoint & /verify-reel endpoint
-│   │   ├── downloader.py            # yt-dlp / Cobalt Instagram Reel downloader
-│   │   ├── vision_forensics.py      # Keyframe sampling + AI/Deepfake classifier
-│   │   ├── audio_transcriber.py     # faster-whisper INT8 speech-to-text
-│   │   ├── vlm_analyzer.py          # Qwen3-VL-2B-Instruct (OpenVINO INT4) OCR & context check
-│   │   ├── fact_checker.py          # Google Fact Check Tools API + web search grounding
-│   │   └── schemas.py               # Pydantic request/response models
-│   ├── models/                      # Local model artifacts (gitignored)
+│   │   ├── main.py                   # FastAPI routes and request orchestration
+│   │   ├── downloader.py             # yt-dlp Instagram media downloader
+│   │   ├── vision_forensics.py       # Keyframes and image-forensics classifier
+│   │   ├── audio_transcriber.py      # OpenAI Whisper + FFmpeg transcription
+│   │   ├── vlm_analyzer.py           # Quantized Qwen GGUF claim extraction
+│   │   ├── web_sources.py            # Wikipedia and Google Fact Check retrieval
+│   │   ├── verification_engine.py    # Evidence-aware verdicts and citations
+│   │   ├── fact_checker.py           # Verification-engine API adapter
+│   │   └── schemas.py                # Pydantic request/response models
 │   ├── scripts/
-│   │   └── setup_models.py          # One-time model download & OpenVINO INT4 export
+│   │   ├── setup_models.py           # Idempotent model provisioning
+│   │   ├── start.sh                  # Runtime provisioning + Uvicorn startup
+│   │   └── validate_docker_context.py
 │   └── requirements.txt
-└── mobile_app/                      # Flutter client (Android Share Intent receiver)
-    ├── android/app/src/main/AndroidManifest.xml
-    ├── lib/
-    │   ├── main.dart
-    │   ├── services/api_service.dart
-    │   └── screens/verdict_screen.dart
+└── mobile_app/                       # Flutter Android and web client
+    ├── android/
+    ├── lib/main.dart                 # UI, API client, report, and citations
     └── pubspec.yaml
 ```
+
+## 4. Engineering rules
+
+- Keep model paths and model identifiers environment-configurable; never embed a
+  developer-specific absolute path.
+- Load large models lazily where practical and keep `/health` as liveness.
+  Render uses `/ready` to require the detector, Whisper, GGUF, and enabled LLM.
+- Run model provisioning in the service runtime where the Render persistent disk
+  is mounted. Render pre-deploy compute cannot access that disk.
+- Restrict downloads to validated public Instagram Reel/post HTTP(S) URLs.
+  Ignore client-supplied cookie paths; use only server-side configuration.
+- Serialize stateful model inference. The CPU deployment permits one full
+  verification job at a time while frame extraction and transcription run in
+  parallel within that job.
+- Keep secrets in Render/GitHub environment secrets. Never commit `.env`,
+  cookies, signing keys, or API keys.
+- Release Android artifacts with the dedicated upload key. A release build must
+  fail when signing configuration is missing rather than use debug signing.
+- Run backend tests, Flutter analysis/tests, actionlint, Render Blueprint schema
+  validation, and the Docker context/smoke checks before committing deployment
+  changes.

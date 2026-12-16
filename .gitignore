@@ -25,6 +25,11 @@ node_modules/
 # Models (too large for Git)
 backend/models/
 
+# Runtime and local environments
+backend/.venv/
+backend/tmp/
+backend/.dockerignore
+
 # Logs
 *.log
 
@@ -37,15 +42,10 @@ Thumbs.db
 .packages
 build/
 *.dart.js
+mobile_app/android/.kotlin/
 
 # Firebase
 .firebase/
-
-# Docker
-.dockerignore
-
-# Render
-render.yaml
 
 # Cloudflare
 cloudflared/

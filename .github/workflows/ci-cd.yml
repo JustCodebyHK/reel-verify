@@ -8,10 +8,10 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: reel-verify-backend
+  API_BASE_URL: ${{ vars.API_BASE_URL || 'https://reel-verifier-backend.onrender.com' }}
 
 jobs:
-  # Backend tests and build
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -26,30 +26,53 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
+          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt', 'backend/requirements-cloud.txt') }}
           restore-keys: |
             ${{ runner.os }}-pip-
 
       - name: Install dependencies
         run: |
           cd backend
-          pip install -r requirements.txt
+          pip install setuptools==75.8.0 wheel
+          pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install llama-cpp-python==0.3.38 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+          pip install -r requirements-cloud.txt
+          pip install --no-build-isolation --no-deps openai-whisper==20240930
+          pip install 'pytest>=8.0.0'
 
       - name: Run tests
         run: |
           cd backend
-          python -m pytest tests/ -v --tb=short || true
+          python -m pytest tests/ -v --tb=short
+
+      - name: Validate Docker build context
+        run: python backend/scripts/validate_docker_context.py
 
       - name: Build Docker image
         uses: docker/build-push-action@v5
         with:
-          context: ./backend
+          context: .
           file: ./backend/Dockerfile
           push: false
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-backend:latest
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
           load: true
 
-  # Flutter web build
+      - name: Smoke-test Docker image
+        run: |
+          set -euo pipefail
+          docker run -d --name reel-verifier-ci -p 8000:8000 \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          trap 'docker logs reel-verifier-ci || true; docker rm -f reel-verifier-ci || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8000/health > health.json; then
+              cat health.json
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Container did not become healthy" >&2
+          exit 1
+
   flutter-web:
     runs-on: ubuntu-latest
     steps:
@@ -58,18 +81,26 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.50.2'
           channel: 'stable'
 
       - name: Get dependencies
-        run: |
-          cd mobile_app
-          flutter pub get
+        run: flutter pub get
+        working-directory: mobile_app
+
+      - name: Analyze Flutter app
+        run: flutter analyze
+        working-directory: mobile_app
+
+      - name: Test Flutter app
+        run: flutter test
+        working-directory: mobile_app
 
       - name: Build web
-        run: |
-          cd mobile_app
+        run: >
           flutter build web --release --base-href "/"
+          --dart-define=API_BASE_URL="${{ env.API_BASE_URL }}"
+        working-directory: mobile_app
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -78,35 +109,108 @@ jobs:
           path: mobile_app/build/web
           retention-days: 1
 
-  # Deploy to Firebase
-  deploy-web:
-    needs: flutter-web
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: flutter-web-build
-          path: build/web
-
-      - name: Deploy to Firebase
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          projectId: reel-verifier
-          channelId: live
-
-  # Deploy backend to Render
-  deploy-backend:
+  android-release:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
 
-      - name: Deploy to Render
-        uses: render/deploy-action@v1
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
-          serviceId: ${{ secrets.RENDER_SERVICE_ID }}
-          apiKey: ${{ secrets.RENDER_API_KEY }}
-          waitForDeployment: true
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: 'stable'
+
+      - name: Check Android signing credentials
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || \
+             [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || \
+             [ -z "$ANDROID_KEY_PASSWORD" ] || \
+             [ -z "$ANDROID_KEY_ALIAS" ]; then
+            echo "::error::All Android signing secrets are required"
+            exit 1
+          fi
+
+      - name: Restore upload key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > mobile_app/android/reel-verifier-upload.jks
+          cat > mobile_app/android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=reel-verifier-upload.jks
+          EOF
+
+      - name: Get dependencies
+        run: flutter pub get
+        working-directory: mobile_app
+
+      - name: Build signed APK and AAB
+        run: |
+          flutter build apk --release --dart-define=API_BASE_URL="${{ env.API_BASE_URL }}"
+          flutter build appbundle --release --dart-define=API_BASE_URL="${{ env.API_BASE_URL }}"
+        working-directory: mobile_app
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: |
+            mobile_app/build/app/outputs/flutter-apk/app-release.apk
+            mobile_app/build/app/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+  deploy-web:
+    needs: [flutter-web, backend]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download web artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: flutter-web-build
+          path: mobile_app/build/web
+
+      - name: Check Firebase deployment credentials
+        id: firebase-credentials
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::FIREBASE_SERVICE_ACCOUNT is not configured; skipping hosted deployment."
+          fi
+
+      - name: Deploy to Firebase
+        if: steps.firebase-credentials.outputs.available == 'true'
+        uses: FirebaseExtended/action-hosting-deploy@v0.12.0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: reel-verifier
+          channelId: live
+          entryPoint: mobile_app

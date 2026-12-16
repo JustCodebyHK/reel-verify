@@ -1,0 +1,77 @@
+from fastapi.testclient import TestClient
+
+import app.main as main_module
+from app.main import _is_valid_instagram_url, app
+
+
+def test_health_endpoint_starts_without_optional_models():
+    response = TestClient(app).get("/health")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert "llm_enabled" in payload
+
+
+def test_readiness_endpoint_reports_missing_models(monkeypatch):
+    monkeypatch.setattr(main_module.vlm_analyzer, "llm", None)
+    monkeypatch.setattr(
+        main_module.vlm_analyzer, "is_provisioned", lambda: False
+    )
+    monkeypatch.setattr(
+        main_module.forensics_engine, "is_provisioned", lambda: False
+    )
+    monkeypatch.setattr(
+        main_module.transcriber, "is_provisioned", lambda: False
+    )
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["status"] == "not_ready"
+    assert detail["checks"] == {
+        "llm_enabled": False,
+        "gguf_model": False,
+        "vision_model": False,
+        "whisper_model": False,
+    }
+
+
+def test_readiness_endpoint_succeeds_when_models_are_available(monkeypatch):
+    monkeypatch.setattr(main_module.vlm_analyzer, "llm", object())
+    monkeypatch.setattr(
+        main_module.vlm_analyzer, "is_provisioned", lambda: True
+    )
+    monkeypatch.setattr(
+        main_module.forensics_engine, "is_provisioned", lambda: True
+    )
+    monkeypatch.setattr(
+        main_module.transcriber, "is_provisioned", lambda: True
+    )
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+
+
+def test_instagram_url_validation_accepts_only_reel_and_post_urls():
+    assert _is_valid_instagram_url(
+        "https://www.instagram.com/reel/abc123/?igshid=test"
+    )
+    assert _is_valid_instagram_url("https://instagram.com/p/abc123/")
+
+    assert not _is_valid_instagram_url("https://evilinstagram.com/reel/abc123/")
+    assert not _is_valid_instagram_url("https://instagram.com.evil.test/reel/abc123/")
+    assert not _is_valid_instagram_url("https://instagram.com/stories/example/")
+    assert not _is_valid_instagram_url("javascript:alert(1)")
+
+
+def test_verify_reel_rejects_non_instagram_urls_before_downloading():
+    response = TestClient(app).post(
+        "/verify-reel",
+        json={"url": "https://evilinstagram.com/reel/abc123/"},
+    )
+
+    assert response.status_code == 400

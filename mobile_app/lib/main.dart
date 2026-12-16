@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
 import 'package:share_handler/share_handler.dart';
 
 void main() => runApp(const ReelVerifierApp());
@@ -27,11 +28,14 @@ class VerifierHomeScreen extends StatefulWidget {
 }
 
 class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
-  // Replace with LAN IP or Cloudflare Tunnel URL (e.g., https://xyz.trycloudflare.com)
-  // For local testing, use localhost. For LAN testing, use your machine's LAN IP.
-  static const String backendBaseUrl = 'http://localhost:8000';
+  // Override for local development, for example:
+  // flutter run --dart-define=API_BASE_URL=http://localhost:8000
+  static const String backendBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'https://reel-verifier-backend.onrender.com',
+  );
 
-  late StreamSubscription _intentSub;
+  StreamSubscription<SharedMedia>? _intentSub;
   final TextEditingController _urlController = TextEditingController();
   bool _loading = false;
   String? _error;
@@ -44,20 +48,35 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
   }
 
   Future<void> _initShareIntent() async {
-    final handler = ShareHandlerPlatform.instance;
-    final initial = await handler.getInitialSharedMedia();
-    if (initial?.content != null) {
-      _processSharedPayload(initial!.content!);
-    }
-    _intentSub = handler.sharedMediaStream.listen((SharedMedia media) {
-      if (media.content != null) {
-        _processSharedPayload(media.content!);
+    // The share_handler plugin only has Android/iOS platform channels. Calling
+    // it on Flutter web throws PlatformException, so web users paste a URL.
+    if (kIsWeb) return;
+
+    try {
+      final handler = ShareHandlerPlatform.instance;
+      final initial = await handler.getInitialSharedMedia();
+      if (initial?.content != null) {
+        _processSharedPayload(initial!.content!);
       }
-    });
+      _intentSub = handler.sharedMediaStream.listen(
+        (SharedMedia media) {
+          if (media.content != null) {
+            _processSharedPayload(media.content!);
+          }
+        },
+        onError: (Object error) {
+          debugPrint('Share intent stream unavailable: $error');
+        },
+      );
+    } catch (error) {
+      debugPrint('Share intent handling unavailable: $error');
+    }
   }
 
   void _processSharedPayload(String rawText) {
-    final regex = RegExp(r'https?://(www\.)?instagram\.com/(reel|reels|p)/[^\s\?]+');
+    final regex = RegExp(
+      r'https?://(www\.)?instagram\.com/(reel|reels|p|tv)/[^\s\?]+',
+    );
     final match = regex.firstMatch(rawText);
     if (match != null) {
       final cleanUrl = match.group(0)!;
@@ -67,6 +86,20 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
   }
 
   Future<void> _verifyReel(String url) async {
+    final normalizedUrl = url.trim();
+    final uri = Uri.tryParse(normalizedUrl);
+    final allowedPathPrefixes = ['/reel/', '/reels/', '/p/', '/tv/'];
+    final validInstagramUrl = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        (uri.host.toLowerCase() == 'instagram.com' ||
+            uri.host.toLowerCase() == 'www.instagram.com') &&
+        allowedPathPrefixes.any(uri.path.startsWith);
+
+    if (!validInstagramUrl) {
+      setState(() => _error = 'Enter a valid Instagram Reel or post URL.');
+      return;
+    }
+
     setState(() {
       _loading = true;
       _error = null;
@@ -74,26 +107,36 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
     });
 
     try {
-      final res = await http.post(
-        Uri.parse('$backendBaseUrl/verify-reel'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'url': url}),
+      final endpoint = Uri.parse(
+        '${backendBaseUrl.replaceFirst(RegExp(r'/$'), '')}/verify-reel',
       );
+      final res = await http
+          .post(
+            endpoint,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'url': normalizedUrl}),
+          )
+          .timeout(const Duration(minutes: 4));
+      if (!mounted) return;
       if (res.statusCode == 200) {
         setState(() => _report = jsonDecode(res.body) as Map<String, dynamic>);
       } else {
         setState(() => _error = 'Server error (${res.statusCode}): ${res.body}');
       }
     } catch (e) {
-      setState(() => _error = 'Connection failed: $e');
+      if (mounted) {
+        setState(() => _error = 'Connection failed: $e');
+      }
     } finally {
-      setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   @override
   void dispose() {
-    _intentSub.cancel();
+    _intentSub?.cancel();
     _urlController.dispose();
     super.dispose();
   }
@@ -150,16 +193,69 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
             Text('Audio-Visual Consistency',
                 style: Theme.of(context).textTheme.titleSmall),
             Text(findings['audio_visual_consistency'] ?? 'N/A'),
+            if ((report['transcript'] as String? ?? '').isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text('Transcript', style: Theme.of(context).textTheme.titleSmall),
+              Text(report['transcript'] as String),
+            ],
             if (claims.isNotEmpty) ...[
               const Divider(),
               Text('Extracted Claims',
                   style: Theme.of(context).textTheme.titleSmall),
-              ...claims.map((c) => ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(c['claim'] ?? ''),
-                    subtitle: Text(c['status'] ?? 'Unverified'),
-                  )),
+              ...claims.map((c) {
+                final sourceTitle = c['source_title'] as String?;
+                final sourceUrl = c['source_url'] as String?;
+                final evidenceBacked = c['evidence_backed'] as bool? ?? false;
+                final sources = (c['sources'] as List<dynamic>?) ?? [];
+                final displayedSources = sources.isNotEmpty
+                    ? sources
+                    : [
+                        if (sourceTitle != null || sourceUrl != null)
+                          {
+                            'title': sourceTitle ?? 'Source',
+                            'url': sourceUrl ?? '',
+                            'publisher': 'Evidence source',
+                          }
+                      ];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(c['claim'] ?? ''),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(c['status'] ?? 'Unverified'),
+                      Text(
+                        evidenceBacked
+                            ? 'Evidence-backed assessment'
+                            : 'Model assessment (not independently verified)',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      if (c['reasoning'] != null)
+                        Text(c['reasoning'] as String),
+                      ...displayedSources.map((source) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${source['publisher']}: ${source['title']}',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                              if ((source['snippet'] as String? ?? '').isNotEmpty)
+                                Text(
+                                  source['snippet'] as String,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              if ((source['url'] as String? ?? '').isNotEmpty)
+                                SelectableText(
+                                  source['url'] as String,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                            ],
+                          )),
+                    ],
+                  ),
+                );
+              }),
             ],
           ],
         ),
