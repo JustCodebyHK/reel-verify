@@ -2,22 +2,36 @@
 Fact-check adapter for the active verification engine.
 
 The engine evaluates extracted claims with the configured local LLM and
-external evidence. Its results are evidence-backed model assessments and
-should still be presented with their citations and confidence.
+external evidence. Concrete verdicts with valid retrieved-source citations
+are evidence-backed model assessments and should still be presented with their
+citations and confidence.
 """
 from typing import List
 from .schemas import ClaimVerification, VerificationSource
 from .verification_engine import verify_claims_active
 
 
-# Global LLM instance (shared with VLM analyzer)
+# Global LLM instance (shared with VLM analyzer). A provider may be used so a
+# model provisioned after process startup can be loaded lazily on first use.
 _verification_llm = None
+_verification_llm_provider = None
 
 
 def set_verification_llm(llm):
-    """Set the LLM instance for verification (called from main.py)."""
-    global _verification_llm
-    _verification_llm = llm
+    """Set the LLM instance or a zero-argument provider for verification."""
+    global _verification_llm, _verification_llm_provider
+    if callable(llm) and not hasattr(llm, "create_chat_completion"):
+        _verification_llm_provider = llm
+        _verification_llm = None
+    else:
+        _verification_llm = llm
+        _verification_llm_provider = None
+
+
+def _resolve_verification_llm():
+    if _verification_llm_provider is not None:
+        return _verification_llm_provider()
+    return _verification_llm
 
 
 def verify_claims(claims: List[str]) -> List[ClaimVerification]:
@@ -28,7 +42,9 @@ def verify_claims(claims: List[str]) -> List[ClaimVerification]:
     print(f"[Verification Engine] Verifying {len(claims)} claims...")
     
     try:
-        results = verify_claims_active(claims, llm=_verification_llm)
+        results = verify_claims_active(
+            claims, llm=_resolve_verification_llm()
+        )
         
         verifications = []
         for r in results:

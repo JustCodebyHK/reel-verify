@@ -7,8 +7,17 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     KMP_DUPLICATE_LIB_OK=TRUE \
     HF_HOME=/app/models/huggingface \
+    MODELS_ROOT=/app/models \
+    MODELS_READY_MARKER=/app/models/.models-ready \
     AI_IMAGE_DETECTOR_PATH=/app/models/ai_image_detector \
-    WHISPER_MODEL=small
+    AI_IMAGE_DETECTOR_MODEL_ID=Ateeqq/ai-vs-human-image-detector \
+    WHISPER_MODEL=base \
+    WHISPER_DOWNLOAD_ROOT=/app/models/whisper \
+    QWEN_GGUF_REPO_ID=unsloth/Qwen3.5-2B-GGUF \
+    QWEN_GGUF_FILENAME=Qwen3.5-2B-IQ4_XS.gguf \
+    QWEN_GGUF_PATH=/app/models/qwen/Qwen3.5-2B-IQ4_XS.gguf \
+    QWEN_CONTEXT_SIZE=4096 \
+    MAX_CONCURRENT_VERIFICATIONS=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -41,9 +50,9 @@ RUN mkdir -p /tmp /app/models
 
 EXPOSE 8000
 
-# Use Python so the image does not depend on curl being installed.
-# Docker's health check is liveness. Render separately uses /ready for model readiness.
+# Use Python so the image does not depend on curl being installed. The health
+# check follows the same dynamic port contract as Render.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)" || exit 1
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.getenv('PORT', '8000') + '/health', timeout=5)" || exit 1
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["/bin/sh", "/app/scripts/start.sh"]

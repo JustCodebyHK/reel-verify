@@ -107,6 +107,81 @@ def test_llm_verification_uses_retrieved_evidence(monkeypatch):
     assert "Neil Armstrong" in captured["messages"][0]["content"]
 
 
+def test_llm_verification_requires_a_valid_source_citation(monkeypatch):
+    class UncitedLLM:
+        def create_chat_completion(self, **kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"verdict":"Verified","confidence":0.88,'
+                                '"reasoning":"The retrieved page appears to confirm it."}'
+                            )
+                        }
+                    }
+                ]
+            }
+
+    source = {
+        "title": "Neil Armstrong",
+        "url": "https://en.wikipedia.org/wiki/Neil_Armstrong",
+        "snippet": "He was the first person to walk on the Moon.",
+        "publisher": "Wikipedia",
+        "credibility_score": 0.65,
+        "rating": None,
+    }
+    monkeypatch.setattr(
+        verification_engine, "find_evidence", lambda query, limit=4: [source]
+    )
+
+    result = VerificationEngine(llm=UncitedLLM()).verify_claim(
+        "Neil Armstrong was the first person on the Moon."
+    )
+
+    assert result.verdict == "Insufficient Evidence"
+    assert result.evidence_backed is False
+    assert result.confidence == 0.5
+    assert "not linked to the verdict" in result.reasoning
+
+
+def test_llm_verification_rejects_an_invalid_source_citation(monkeypatch):
+    class InvalidCitationLLM:
+        def create_chat_completion(self, **kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"verdict":"Verified","confidence":0.9,'
+                                '"reasoning":"An invented source confirms it [S9]."}'
+                            )
+                        }
+                    }
+                ]
+            }
+
+    source = {
+        "title": "Neil Armstrong",
+        "url": "https://en.wikipedia.org/wiki/Neil_Armstrong",
+        "snippet": "He was the first person to walk on the Moon.",
+        "publisher": "Wikipedia",
+        "credibility_score": 0.65,
+        "rating": None,
+    }
+    monkeypatch.setattr(
+        verification_engine, "find_evidence", lambda query, limit=4: [source]
+    )
+
+    result = VerificationEngine(llm=InvalidCitationLLM()).verify_claim(
+        "Neil Armstrong was the first person on the Moon."
+    )
+
+    assert result.verdict == "Insufficient Evidence"
+    assert result.evidence_backed is False
+    assert "[invalid source reference removed]" in result.reasoning
+
+
 def test_llm_verification_without_sources_cannot_mark_claim_verified(monkeypatch):
     class OverconfidentLLM:
         def create_chat_completion(self, **kwargs):

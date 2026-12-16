@@ -25,6 +25,8 @@ services:
         value: "1"
       - key: MODELS_ROOT
         value: /app/models
+      - key: MODELS_READY_MARKER
+        value: /app/models/.models-ready
       - key: HF_HOME
         value: /app/models/huggingface
       - key: AI_IMAGE_DETECTOR_PATH

@@ -24,6 +24,9 @@ def test_readiness_endpoint_reports_missing_models(monkeypatch):
     monkeypatch.setattr(
         main_module.transcriber, "is_provisioned", lambda: False
     )
+    monkeypatch.setattr(
+        main_module, "_model_provisioning_complete", lambda: False
+    )
 
     response = TestClient(app).get("/ready")
 
@@ -35,7 +38,23 @@ def test_readiness_endpoint_reports_missing_models(monkeypatch):
         "gguf_model": False,
         "vision_model": False,
         "whisper_model": False,
+        "provisioning_complete": False,
     }
+
+
+def test_readiness_does_not_load_llm_before_provisioning_completes(monkeypatch):
+    monkeypatch.setattr(
+        main_module, "_model_provisioning_complete", lambda: False
+    )
+
+    def fail_load():
+        raise AssertionError("LLM must not load before provisioning completes")
+
+    monkeypatch.setattr(main_module.vlm_analyzer, "ensure_loaded", fail_load)
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 503
 
 
 def test_readiness_endpoint_succeeds_when_models_are_available(monkeypatch):
@@ -49,11 +68,15 @@ def test_readiness_endpoint_succeeds_when_models_are_available(monkeypatch):
     monkeypatch.setattr(
         main_module.transcriber, "is_provisioned", lambda: True
     )
+    monkeypatch.setattr(
+        main_module, "_model_provisioning_complete", lambda: True
+    )
 
     response = TestClient(app).get("/ready")
 
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
+    assert response.json()["checks"]["provisioning_complete"] is True
 
 
 def test_instagram_url_validation_accepts_only_reel_and_post_urls():

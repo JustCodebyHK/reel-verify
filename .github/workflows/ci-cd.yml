@@ -60,17 +60,44 @@ jobs:
       - name: Smoke-test Docker image
         run: |
           set -euo pipefail
-          docker run -d --name reel-verifier-ci -p 8000:8000 \
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-          trap 'docker logs reel-verifier-ci || true; docker rm -f reel-verifier-ci || true' EXIT
+          models_dir="$(mktemp -d)"
+          mkdir -p "$models_dir/ai_image_detector" "$models_dir/whisper" "$models_dir/qwen"
+          printf '{}' > "$models_dir/ai_image_detector/config.json"
+          printf '{}' > "$models_dir/ai_image_detector/preprocessor_config.json"
+          printf 'complete' > "$models_dir/ai_image_detector/model.safetensors"
+          printf 'complete' > "$models_dir/whisper/base.pt"
+          printf 'complete' > "$models_dir/qwen/model.gguf"
+
+          docker run -d --name reel-verifier-ci -p 18000:18000 \
+            -e PORT=18000 \
+            -e MODELS_ROOT=/app/models \
+            -e MODELS_READY_MARKER=/app/models/.models-ready \
+            -e AI_IMAGE_DETECTOR_PATH=/app/models/ai_image_detector \
+            -e WHISPER_MODEL=base \
+            -e WHISPER_DOWNLOAD_ROOT=/app/models/whisper \
+            -e QWEN_GGUF_PATH=/app/models/qwen/model.gguf \
+            -e QWEN_GGUF_REPO_ID=example/qwen \
+            -e QWEN_GGUF_FILENAME=model.gguf \
+            -e MODEL_PROVISIONING_TEST_DELAY_SECONDS=60 \
+            -v "$models_dir:/app/models" \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
+            /bin/sh /app/scripts/start.sh
+          trap 'docker logs reel-verifier-ci || true; docker rm -f reel-verifier-ci || true; rm -rf "$models_dir"' EXIT
+
           for _ in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8000/health > health.json; then
+            if curl --fail --silent http://127.0.0.1:18000/health > health.json; then
+              ready_status="$(curl --silent --output ready.json --write-out '%{http_code}' http://127.0.0.1:18000/ready)"
+              if [ "$ready_status" != "503" ]; then
+                echo "Expected /ready to return 503 during provisioning; got $ready_status" >&2
+                cat ready.json >&2
+                exit 1
+              fi
               cat health.json
               exit 0
             fi
-            sleep 2
+            sleep 1
           done
-          echo "Container did not become healthy" >&2
+          echo "Container did not bind Render-style dynamic port before provisioning" >&2
           exit 1
 
   flutter-web:

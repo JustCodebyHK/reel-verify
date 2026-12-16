@@ -63,7 +63,7 @@ reel-verifier/
 │   │   └── schemas.py                # Pydantic request/response models
 │   ├── scripts/
 │   │   ├── setup_models.py           # Idempotent model provisioning
-│   │   ├── start.sh                  # Runtime provisioning + Uvicorn startup
+│   │   ├── start.sh                  # Dynamic port + background provisioning
 │   │   └── validate_docker_context.py
 │   └── requirements.txt
 └── mobile_app/                       # Flutter Android and web client
@@ -77,6 +77,7 @@ reel-verifier/
 - Keep model paths and model identifiers environment-configurable; never embed a
   developer-specific absolute path.
 - Load large models lazily where practical and keep `/health` as liveness.
+  Bind Render's dynamic `PORT` before provisioning models in the background;
   Render uses `/ready` to require the detector, Whisper, GGUF, and enabled LLM.
 - Run model provisioning in the service runtime where the Render persistent disk
   is mounted. Render pre-deploy compute cannot access that disk.

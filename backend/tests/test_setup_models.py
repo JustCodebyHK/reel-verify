@@ -1,3 +1,5 @@
+import pytest
+
 from scripts import setup_models
 
 
@@ -31,3 +33,26 @@ def test_setup_models_skips_complete_artifacts(monkeypatch, tmp_path):
     monkeypatch.setattr(setup_models.whisper, "load_model", fail_download)
 
     setup_models.main()
+
+    assert (models_root / ".models-ready").is_file()
+
+
+def test_failed_provisioning_removes_stale_readiness_marker(monkeypatch, tmp_path):
+    models_root = tmp_path / "models"
+    detector_path = models_root / "detector"
+    marker_path = models_root / ".models-ready"
+    detector_path.mkdir(parents=True)
+    marker_path.write_text("stale", encoding="utf-8")
+
+    monkeypatch.setenv("MODELS_ROOT", str(models_root))
+    monkeypatch.setenv("AI_IMAGE_DETECTOR_PATH", str(detector_path))
+
+    def fail_download(*args, **kwargs):
+        raise RuntimeError("download failed")
+
+    monkeypatch.setattr(setup_models, "snapshot_download", fail_download)
+
+    with pytest.raises(RuntimeError, match="download failed"):
+        setup_models.main()
+
+    assert not marker_path.exists()

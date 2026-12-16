@@ -35,35 +35,19 @@ class VLMContextAnalyzer:
         self._llm = None
         self._llm_lock = threading.RLock()
         self.llm = None
+        self._load_error: Optional[str] = None
+
+        if self.model_path and os.path.isdir(self.model_path):
+            self.model_path = os.path.join(self.model_path, "model.gguf")
 
         if not self.model_path:
             print("Local LLM is disabled; set QWEN_GGUF_PATH to enable claim verification")
-            return
-
-        if os.path.isdir(self.model_path):
-            self.model_path = os.path.join(self.model_path, "model.gguf")
-
-        if Llama is None:
+        elif Llama is None:
             print("Warning: llama-cpp-python is not installed; local LLM is disabled")
-            return
 
-        if not os.path.isfile(self.model_path):
-            print(f"Warning: Local LLM not found at {self.model_path}")
-            return
-
-        try:
-            self._llm = Llama(
-                model_path=self.model_path,
-                n_gpu_layers=-1 if self.device == "cuda" else 0,
-                n_ctx=int(os.getenv("QWEN_CONTEXT_SIZE", "4096")),
-                n_batch=512,
-                verbose=False,
-                chat_format="qwen",
-            )
-            self.llm = _LockedLLM(self)
-            print(f"Local LLM loaded on {self.device}: {self.model_path}")
-        except Exception as exc:
-            print(f"Warning: Failed to load local LLM: {exc}")
+    def is_enabled(self) -> bool:
+        """Return whether a local GGUF model is configured and supported."""
+        return bool(self.model_path) and Llama is not None
 
     def is_provisioned(self) -> bool:
         """Return whether the configured GGUF artifact is present."""
@@ -72,6 +56,32 @@ class VLMContextAnalyzer:
             and os.path.isfile(self.model_path)
             and os.path.getsize(self.model_path) > 0
         )
+
+    def ensure_loaded(self):
+        """Load the GGUF model on first use and retry after provisioning."""
+        with self._llm_lock:
+            if self.llm is not None:
+                return self.llm
+            if not self.is_enabled() or not self.is_provisioned():
+                return None
+
+            try:
+                self._llm = Llama(
+                    model_path=self.model_path,
+                    n_gpu_layers=-1 if self.device == "cuda" else 0,
+                    n_ctx=int(os.getenv("QWEN_CONTEXT_SIZE", "4096")),
+                    n_batch=512,
+                    verbose=False,
+                    chat_format="qwen",
+                )
+                self.llm = _LockedLLM(self)
+                self._load_error = None
+                print(f"Local LLM loaded on {self.device}: {self.model_path}")
+                return self.llm
+            except Exception as exc:
+                self._load_error = str(exc)
+                print(f"Warning: Failed to load local LLM: {exc}")
+                return None
 
     def analyze(
         self,
@@ -83,8 +93,10 @@ class VLMContextAnalyzer:
         if not np_frames:
             return VLMFindings(summary="No video frames available for analysis.")
 
-        # Use local LLM for claim extraction from transcript.
-        if self.llm and transcript:
+        # Use local LLM for claim extraction from transcript. The model may have
+        # been provisioned after this process started, so initialize lazily.
+        llm = self.ensure_loaded() if transcript else None
+        if llm and transcript:
             return self._analyze_with_llm(transcript, ai_score, visual_verdict)
 
         return self._analyze_fallback(transcript, ai_score, visual_verdict)

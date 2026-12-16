@@ -29,12 +29,14 @@ the ASUS RTX 4050.
    not need a key.
 4. Deploy the service.
 
-The runtime start command runs `backend/scripts/setup_models.py` before
-starting Uvicorn. It downloads the visual detector, Whisper Base, and
-`Qwen3.5-2B-IQ4_XS.gguf` to `/app/models` on the persistent disk. The script is
-idempotent, so later deploys only verify existing files. Model provisioning
-must run at runtime: Render pre-deploy commands execute on separate compute and
-cannot write to the service's persistent disk.
+The runtime start command binds Uvicorn immediately on Render's `PORT`
+(`8000` as a local fallback), then provisions the visual detector, Whisper
+Base, and `Qwen3.5-2B-IQ4_XS.gguf` in the background on `/app/models`. The
+provisioner is idempotent, so later deploys only verify existing files. A
+success marker is written only after provisioning completes; `/ready` stays
+HTTP 503 until that marker exists and the GGUF model has loaded. Model
+provisioning must run at runtime: Render pre-deploy commands execute on
+separate compute and cannot write to the service's persistent disk.
 
 ### Manual service setup
 
@@ -47,7 +49,7 @@ settings:
 | Root Directory | `.` |
 | Dockerfile Path | `./backend/Dockerfile` |
 | Docker Context | `.` |
-| Docker Command | `/bin/sh /app/scripts/start.sh` |
+| Docker Command | `/bin/sh /app/scripts/start.sh` (also the image default) |
 | Health Check Path | `/ready` |
 | Instance | `2c-4g` |
 | Disk mount | `/app/models` (10 GB) |
@@ -64,6 +66,7 @@ The Blueprint supplies these non-secret defaults:
 
 ```env
 MODELS_ROOT=/app/models
+MODELS_READY_MARKER=/app/models/.models-ready
 HF_HOME=/app/models/huggingface
 AI_IMAGE_DETECTOR_PATH=/app/models/ai_image_detector
 AI_IMAGE_DETECTOR_MODEL_ID=Ateeqq/ai-vs-human-image-detector
@@ -75,6 +78,11 @@ QWEN_GGUF_PATH=/app/models/qwen/Qwen3.5-2B-IQ4_XS.gguf
 QWEN_CONTEXT_SIZE=4096
 MAX_CONCURRENT_VERIFICATIONS=1
 ```
+
+The same non-secret defaults are baked into the Docker image, so a manually
+created service remains correctly configured even when Render does not apply
+`render.yaml`. The image's default command is also the production start
+command.
 
 `GOOGLE_FACTCHECK_API_KEY` and `INSTAGRAM_COOKIES_PATH` are optional. The
 cookies path must refer to a server-side `cookies.txt`; client-supplied paths
@@ -100,14 +108,17 @@ Expected readiness response:
     "llm_enabled": true,
     "gguf_model": true,
     "vision_model": true,
-    "whisper_model": true
+    "whisper_model": true,
+    "provisioning_complete": true
   }
 }
 ```
 
 The first start downloads roughly 2 GB of model files and can take several
-minutes. Later starts reuse the persistent disk. Qwen is loaded during service
-startup; the detector and Whisper remain lazily loaded on first use.
+minutes. The HTTP server remains live during that work, while `/ready`
+continues to return HTTP 503. Later starts reuse the persistent disk. Qwen is
+loaded lazily after provisioning completes; the detector and Whisper remain
+lazily loaded on first use.
 
 ## 2. Firebase Hosting (Flutter Web)
 
@@ -164,7 +175,9 @@ cache and workspace are on different Windows drives.
 
 `.github/workflows/ci-cd.yml` runs:
 
-1. Backend tests and a repository-root Docker build with a live container smoke test.
+1. Backend tests and a repository-root Docker build with a live container smoke
+   test that runs the exact production start command on a non-default dynamic
+   port while model provisioning is deliberately still in progress.
 2. Flutter analysis/tests and a web build.
 3. Firebase deployment when `FIREBASE_SERVICE_ACCOUNT` is configured.
 4. Signed Android APK/AAB artifacts on `main`.
@@ -227,8 +240,9 @@ flutter run -d chrome --web-port 8080 \
   evidence, and asks the local Qwen model to assess whether the evidence
   supports or contradicts each claim.
 - Claim results include their reasoning and source URLs. The API marks each
-  result as `evidence_backed` only when retrieved evidence supports a concrete
-  verdict. Without external evidence, the verdict is forced to `Insufficient
+  result as `evidence_backed` only when a concrete verdict cites a valid,
+  non-empty retrieved source that supports, contradicts, or qualifies the
+  claim. Without such a citation, the verdict is forced to `Insufficient
   Evidence`, confidence is capped, and the UI labels it as a model assessment
   rather than an independently verified finding.
 - The current free Wikipedia retrieval path is useful for general facts but is
@@ -241,8 +255,9 @@ flutter run -d chrome --web-port 8080 \
 
 - **`/scripts: not found`**: the Docker context must be the repository root.
 - **Readiness check fails**: inspect Render logs and confirm the disk is mounted
-  at `/app/models`, the start command ran `scripts/setup_models.py`, and the
-  expected model artifacts are present.
+  at `/app/models`, the background `scripts/setup_models.py` process completed,
+  `/app/models/.models-ready` exists, and the expected model artifacts are
+  present. The server should still answer `/health` while provisioning runs.
 - **Model out of memory**: keep one worker, use the `2c-4g` plan, and retain
   `QWEN_CONTEXT_SIZE=4096`.
 - **Instagram download fails**: Instagram may require fresh cookies for some
