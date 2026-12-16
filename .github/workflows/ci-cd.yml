@@ -9,7 +9,7 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: reel-verify-backend
-  API_BASE_URL: ${{ vars.API_BASE_URL || 'https://reel-verifier-backend.onrender.com' }}
+  API_BASE_URL: ${{ vars.API_BASE_URL || 'https://reel-verify.onrender.com' }}
 
 jobs:
   backend:

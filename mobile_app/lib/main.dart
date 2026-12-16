@@ -32,7 +32,7 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
   // flutter run --dart-define=API_BASE_URL=http://localhost:8000
   static const String backendBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://reel-verifier-backend.onrender.com',
+    defaultValue: 'https://reel-verify.onrender.com',
   );
 
   StreamSubscription<SharedMedia>? _intentSub;

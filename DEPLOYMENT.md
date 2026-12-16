@@ -124,7 +124,7 @@ firebase deploy --project=reel-verifier --only hosting
 Live site: <https://reel-verifier.web.app>
 
 The default API URL in the client is
-`https://reel-verifier-backend.onrender.com`. If Render assigns a different
+`https://reel-verify.onrender.com`. If Render assigns a different
 hostname, always pass it with `--dart-define=API_BASE_URL=...` or set the
 `API_BASE_URL` GitHub Actions repository variable.
 

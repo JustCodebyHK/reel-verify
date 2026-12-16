@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: reel-verifier-backend
+    name: reel-verify
     runtime: docker
     rootDir: .
     dockerfilePath: ./backend/Dockerfile
