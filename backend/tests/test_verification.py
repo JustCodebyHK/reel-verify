@@ -182,6 +182,53 @@ def test_llm_verification_rejects_an_invalid_source_citation(monkeypatch):
     assert "[invalid source reference removed]" in result.reasoning
 
 
+def test_llm_verification_accepts_a_grouped_source_citation(monkeypatch):
+    class GroupedCitationLLM:
+        def create_chat_completion(self, **kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"verdict":"Verified","confidence":0.9,'
+                                '"reasoning":"Both sources confirm it [S1, S2]."}'
+                            )
+                        }
+                    }
+                ]
+            }
+
+    sources = [
+        {
+            "title": "First source",
+            "url": "https://example.test/first",
+            "snippet": "The first source confirms the claim.",
+            "publisher": "Example",
+            "credibility_score": 0.7,
+            "rating": None,
+        },
+        {
+            "title": "Second source",
+            "url": "https://example.test/second",
+            "snippet": "The second source confirms the claim.",
+            "publisher": "Example",
+            "credibility_score": 0.7,
+            "rating": None,
+        },
+    ]
+    monkeypatch.setattr(
+        verification_engine, "find_evidence", lambda query, limit=4: sources
+    )
+
+    result = VerificationEngine(llm=GroupedCitationLLM()).verify_claim(
+        "A supported claim"
+    )
+
+    assert result.verdict == "Verified"
+    assert result.evidence_backed is True
+    assert "[S1, S2]" in result.reasoning
+
+
 def test_llm_verification_without_sources_cannot_mark_claim_verified(monkeypatch):
     class OverconfidentLLM:
         def create_chat_completion(self, **kwargs):
@@ -225,3 +272,4 @@ def test_llm_verification_falls_back_when_response_is_invalid(monkeypatch):
 
     assert result.verdict == "Insufficient Evidence"
     assert result.confidence == 0.0
+    assert result.provider_failed is True

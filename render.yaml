@@ -6,47 +6,83 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     region: oregon
-    plan: 2c-4g
+    plan: free
     numInstances: 1
-    disk:
-      name: reel-verifier-models
-      mountPath: /app/models
-      sizeGB: 10
     envVars:
+      - key: GEMINI_API_KEY
+        sync: false
       - key: GOOGLE_FACTCHECK_API_KEY
         sync: false
       - key: INSTAGRAM_COOKIES_PATH
         sync: false
-      - key: KMP_DUPLICATE_LIB_OK
-        value: "TRUE"
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: PYTHONDONTWRITEBYTECODE
         value: "1"
+      - key: RUNTIME_PROFILE
+        value: cloud
       - key: MODELS_ROOT
         value: /app/models
       - key: MODELS_READY_MARKER
         value: /app/models/.models-ready
+      - key: MODELS_FAILED_MARKER
+        value: /app/models/.models-failed
       - key: HF_HOME
         value: /app/models/huggingface
+      - key: VISION_BACKEND
+        value: onnx
       - key: AI_IMAGE_DETECTOR_PATH
         value: /app/models/ai_image_detector
-      - key: AI_IMAGE_DETECTOR_MODEL_ID
-        value: Ateeqq/ai-vs-human-image-detector
+      - key: AI_IMAGE_DETECTOR_REPO_ID
+        value: neilxxx/ai-vs-human-SigLIP-ONNX
+      - key: AI_IMAGE_DETECTOR_REVISION
+        value: dd89749ee94a9e78ef6d80c7c856e0d8d1f1c46c
+      - key: AI_IMAGE_DETECTOR_ONNX_FILENAME
+        value: onnx/model_quantized.onnx
+      - key: AI_IMAGE_DETECTOR_SHA256
+        value: 04b8b2e450d979d961bbe99cf60491643b897b0714f3baea01c28b540e28fef2
+      - key: AUDIO_BACKEND
+        value: faster-whisper
+      - key: FASTER_WHISPER_MODEL_ID
+        value: Systran/faster-whisper-tiny
+      - key: FASTER_WHISPER_REVISION
+        value: d90ca5fe260221311c53c58e660288d3deb8d356
+      - key: FASTER_WHISPER_SHA256
+        value: dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1
+      - key: FASTER_WHISPER_MODEL_PATH
+        value: /app/models/whisper
+      - key: FASTER_WHISPER_COMPUTE_TYPE
+        value: int8
+      - key: FASTER_WHISPER_CPU_THREADS
+        value: "1"
       - key: WHISPER_MODEL
-        value: base
+        value: /app/models/whisper
       - key: WHISPER_DOWNLOAD_ROOT
         value: /app/models/whisper
-      - key: QWEN_GGUF_REPO_ID
-        value: unsloth/Qwen3.5-2B-GGUF
-      - key: QWEN_GGUF_FILENAME
-        value: Qwen3.5-2B-IQ4_XS.gguf
-      - key: QWEN_GGUF_PATH
-        value: /app/models/qwen/Qwen3.5-2B-IQ4_XS.gguf
-      - key: QWEN_CONTEXT_SIZE
-        value: "4096"
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "20"
+      - key: GEMINI_MAX_RETRIES
+        value: "1"
+      - key: MAX_EVIDENCE_WORKERS
+        value: "3"
+      - key: MODEL_READY_WAIT_SECONDS
+        value: "180"
+      - key: MODEL_PROVISIONING_RETRIES
+        value: "3"
+      - key: MODEL_REPAIR_INTERVAL_SECONDS
+        value: "60"
       - key: MAX_CONCURRENT_VERIFICATIONS
         value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
     dockerCommand: /bin/sh /app/scripts/start.sh
-    healthCheckPath: /ready
+    healthCheckPath: /startup-ready
     autoDeployTrigger: commit

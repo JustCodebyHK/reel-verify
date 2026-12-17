@@ -37,13 +37,15 @@ class VLMFindings(BaseModel):
     visual_red_flags: List[str] = Field(default_factory=list)
     audio_visual_consistency: str = ""
     summary: str = ""
+    capability_warnings: List[str] = Field(default_factory=list)
 
 
 class ReelVerifyResponse(BaseModel):
     reel_url: str
-    ai_visual_fake_score: float
+    ai_visual_fake_score: Optional[float]
     visual_verdict: str
     transcript: str
     vlm_device: str
     vlm_findings: VLMFindings
     fact_checks: List[ClaimVerification] = Field(default_factory=list)
+    capability_warnings: List[str] = Field(default_factory=list)

@@ -4,15 +4,23 @@ import re
 import threading
 from typing import List, Optional
 
-import numpy as np
-import torch
-
 from .schemas import VLMFindings
 
-try:
-    from llama_cpp import Llama
-except ImportError:  # The cloud image can run without the optional local LLM.
-    Llama = None
+# The cloud image uses the hosted provider and never imports llama.cpp. Tests
+# may replace this sentinel with a fake implementation.
+Llama = None
+
+
+def _load_llama_class():
+    """Import llama.cpp only when a local GGUF backend is actually selected."""
+    global Llama
+    if Llama is None:
+        try:
+            from llama_cpp import Llama as LlamaClass
+        except ImportError:
+            return None
+        Llama = LlamaClass
+    return Llama
 
 
 class _LockedLLM:
@@ -27,30 +35,65 @@ class _LockedLLM:
 
 
 class VLMContextAnalyzer:
-    """Local text-LLM analyzer used for claim extraction and verification."""
+    """Extract claims with a hosted provider or a local GGUF model."""
 
-    def __init__(self, model_path: Optional[str] = None):
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        llm=None,
+    ):
         self.model_path = model_path or os.getenv("QWEN_GGUF_PATH", "")
+        self._external_llm = llm
         self._llm = None
         self._llm_lock = threading.RLock()
-        self.llm = None
+        self.llm = llm
         self._load_error: Optional[str] = None
+        self.device = self._detect_device()
 
         if self.model_path and os.path.isdir(self.model_path):
             self.model_path = os.path.join(self.model_path, "model.gguf")
 
-        if not self.model_path:
-            print("Local LLM is disabled; set QWEN_GGUF_PATH to enable claim verification")
-        elif Llama is None:
+        if self._external_llm is not None:
+            print("Hosted LLM configured for claim extraction and verification")
+        elif not self.model_path:
+            print(
+                "Local LLM is disabled; set QWEN_GGUF_PATH or configure a "
+                "hosted provider to enable claim verification"
+            )
+        elif self.model_path and _load_llama_class() is None:
             print("Warning: llama-cpp-python is not installed; local LLM is disabled")
 
-    def is_enabled(self) -> bool:
-        """Return whether a local GGUF model is configured and supported."""
-        return bool(self.model_path) and Llama is not None
+    def _detect_device(self) -> str:
+        if self._external_llm is not None:
+            return "hosted"
+        if os.getenv("RUNTIME_PROFILE", "local").lower() == "cloud":
+            return "cpu"
+        try:
+            import torch
 
-    def is_provisioned(self) -> bool:
-        """Return whether the configured GGUF artifact is present."""
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        except ImportError:
+            return "cpu"
+
+    @property
+    def backend_name(self) -> str:
+        if self._external_llm is not None:
+            return getattr(self._external_llm, "backend_name", "hosted")
+        return "local-gguf"
+
+    def is_enabled(self) -> bool:
+        """Return whether an external or local language model is configured."""
+        if self._external_llm is not None:
+            return True
+        return bool(self.model_path) and _load_llama_class() is not None
+
+    def is_provisioned(self, force: bool = False) -> bool:
+        """Return whether the selected language-model backend is usable."""
+        if self._external_llm is not None:
+            readiness_check = getattr(self._external_llm, "is_ready", None)
+            if callable(readiness_check):
+                return bool(readiness_check(force=force))
+            return True
         return (
             bool(self.model_path)
             and os.path.isfile(self.model_path)
@@ -58,15 +101,20 @@ class VLMContextAnalyzer:
         )
 
     def ensure_loaded(self):
-        """Load the GGUF model on first use and retry after provisioning."""
+        """Return the hosted provider or lazily load the local GGUF model."""
         with self._llm_lock:
+            if self._external_llm is not None:
+                if not self.is_provisioned():
+                    return None
+                self.llm = self._external_llm
+                return self.llm
             if self.llm is not None:
                 return self.llm
             if not self.is_enabled() or not self.is_provisioned():
                 return None
 
             try:
-                self._llm = Llama(
+                self._llm = _load_llama_class()(
                     model_path=self.model_path,
                     n_gpu_layers=-1 if self.device == "cuda" else 0,
                     n_ctx=int(os.getenv("QWEN_CONTEXT_SIZE", "4096")),
@@ -87,14 +135,15 @@ class VLMContextAnalyzer:
         self,
         np_frames: Optional[List],
         transcript: str,
-        ai_score: float = 0.0,
+        ai_score: Optional[float] = None,
         visual_verdict: str = "",
     ) -> VLMFindings:
-        if not np_frames:
-            return VLMFindings(summary="No video frames available for analysis.")
+        if not np_frames and not transcript:
+            return VLMFindings(summary="No video frames or transcript available for analysis.")
 
-        # Use local LLM for claim extraction from transcript. The model may have
-        # been provisioned after this process started, so initialize lazily.
+        # Use the configured model for claim extraction from the transcript. The
+        # local model may have been provisioned after this process started, so
+        # initialize it lazily.
         llm = self.ensure_loaded() if transcript else None
         if llm and transcript:
             return self._analyze_with_llm(transcript, ai_score, visual_verdict)
@@ -102,13 +151,18 @@ class VLMContextAnalyzer:
         return self._analyze_fallback(transcript, ai_score, visual_verdict)
 
     def _analyze_with_llm(
-        self, transcript: str, ai_score: float, visual_verdict: str
+        self, transcript: str, ai_score: Optional[float], visual_verdict: str
     ) -> VLMFindings:
-        """Use the configured GGUF model for claim extraction and summarization."""
+        """Use the configured model for claim extraction and summarization."""
+        score_text = (
+            f"{ai_score:.2f} ({visual_verdict})"
+            if ai_score is not None
+            else "unavailable (do not infer that the content is authentic)"
+        )
         prompt = (
             "You are a forensic fact-checking assistant analyzing an Instagram Reel transcript.\n"
             f"Audio transcript: {transcript if transcript else '[No speech detected]'}\n"
-            f"Visual AI Score: {ai_score:.2f} ({visual_verdict})\n\n"
+            f"Visual AI Score: {score_text}\n\n"
             "Extract at most five concrete factual or statistical claims from "
             "the transcript. Respond ONLY with valid JSON:\n"
             "{\n"
@@ -124,7 +178,7 @@ class VLMContextAnalyzer:
             response = self.llm.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,
-                max_tokens=320,
+                max_tokens=4096,
                 response_format={"type": "json_object"},
             )
             raw = response["choices"][0]["message"]["content"]
@@ -136,10 +190,15 @@ class VLMContextAnalyzer:
             ]
             return findings
         except Exception as exc:
-            return VLMFindings(summary=f"Text analysis failed: {exc}")
+            return VLMFindings(
+                summary=f"Text analysis failed: {exc}",
+                capability_warnings=[
+                    "The configured language model could not analyze the transcript."
+                ],
+            )
 
     def _analyze_fallback(
-        self, transcript: str, ai_score: float, visual_verdict: str
+        self, transcript: str, ai_score: Optional[float], visual_verdict: str
     ) -> VLMFindings:
         """Fallback when an LLM is not configured."""
         claims = []
@@ -150,24 +209,41 @@ class VLMContextAnalyzer:
         summary_parts = []
         if transcript:
             summary_parts.append("Audio transcript: '" + transcript[:100] + "...'")
-        summary_parts.append(
-            "Visual analysis: "
-            + visual_verdict
-            + " (AI score: "
-            + str(round(ai_score, 2))
-            + ")"
-        )
 
-        if ai_score > 0.7:
-            summary_parts.append("High probability of AI-generated/synthetic content detected.")
-        elif ai_score > 0.4:
+        if ai_score is None:
             summary_parts.append(
-                "Moderate synthetic/heavy post-processing indicators detected."
+                "Visual analysis: unavailable; the footage was not classified as "
+                "authentic or synthetic."
             )
         else:
             summary_parts.append(
-                "Content appears to be authentic camera/screen-recorded footage."
+                "Visual analysis: "
+                + visual_verdict
+                + " (AI score: "
+                + str(round(ai_score, 2))
+                + ")"
             )
+            if ai_score > 0.7:
+                summary_parts.append(
+                    "High probability of AI-generated/synthetic content detected."
+                )
+            elif ai_score > 0.4:
+                summary_parts.append(
+                    "Moderate synthetic/heavy post-processing indicators detected."
+                )
+            else:
+                summary_parts.append(
+                    "Content appears to be authentic camera/screen-recorded footage."
+                )
+
+        capability_warnings = []
+        if transcript:
+            capability_warnings.append(
+                "The configured language model was unavailable, so claims were "
+                "not independently assessed."
+            )
+        if ai_score is None:
+            capability_warnings.append("Visual-forensics results were unavailable.")
 
         return VLMFindings(
             on_screen_text=["[Multimodal OCR not available - using transcript only]"],
@@ -175,6 +251,7 @@ class VLMContextAnalyzer:
             visual_red_flags=["[Full visual analysis requires multimodal model]"],
             audio_visual_consistency="[Cannot verify without multimodal analysis]",
             summary=" ".join(summary_parts),
+            capability_warnings=capability_warnings,
         )
 
     def _parse_json_safe(self, raw_text: str) -> VLMFindings:

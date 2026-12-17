@@ -34,10 +34,7 @@ jobs:
         run: |
           cd backend
           pip install setuptools==75.8.0 wheel
-          pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install llama-cpp-python==0.3.38 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
           pip install -r requirements-cloud.txt
-          pip install --no-build-isolation --no-deps openai-whisper==20240930
           pip install 'pytest>=8.0.0'
 
       - name: Run tests
@@ -57,48 +54,66 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
           load: true
 
-      - name: Smoke-test Docker image
+      - name: Smoke-test cloud models under 512 MB
         run: |
           set -euo pipefail
-          models_dir="$(mktemp -d)"
-          mkdir -p "$models_dir/ai_image_detector" "$models_dir/whisper" "$models_dir/qwen"
-          printf '{}' > "$models_dir/ai_image_detector/config.json"
-          printf '{}' > "$models_dir/ai_image_detector/preprocessor_config.json"
-          printf 'complete' > "$models_dir/ai_image_detector/model.safetensors"
-          printf 'complete' > "$models_dir/whisper/base.pt"
-          printf 'complete' > "$models_dir/qwen/model.gguf"
+          docker run --rm \
+            --memory=512m --memory-swap=512m \
+            --entrypoint python \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
+            /app/scripts/smoke_models.py
 
-          docker run -d --name reel-verifier-ci -p 18000:18000 \
+      - name: Smoke-test Docker startup contract
+        run: |
+          set -euo pipefail
+          docker run -d --name reel-verifier-ci \
+            --memory=512m --memory-swap=512m \
+            -p 18000:18000 \
             -e PORT=18000 \
-            -e MODELS_ROOT=/app/models \
-            -e MODELS_READY_MARKER=/app/models/.models-ready \
-            -e AI_IMAGE_DETECTOR_PATH=/app/models/ai_image_detector \
-            -e WHISPER_MODEL=base \
-            -e WHISPER_DOWNLOAD_ROOT=/app/models/whisper \
-            -e QWEN_GGUF_PATH=/app/models/qwen/model.gguf \
-            -e QWEN_GGUF_REPO_ID=example/qwen \
-            -e QWEN_GGUF_FILENAME=model.gguf \
-            -e MODEL_PROVISIONING_TEST_DELAY_SECONDS=60 \
-            -v "$models_dir:/app/models" \
+            -e RUNTIME_PROFILE=cloud \
+            -e LLM_PROVIDER=gemini \
+            -e GEMINI_API_KEY=ci-test-key \
+            -e MODEL_PROVISIONING_TEST_DELAY_SECONDS=5 \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
             /bin/sh /app/scripts/start.sh
-          trap 'docker logs reel-verifier-ci || true; docker rm -f reel-verifier-ci || true; rm -rf "$models_dir"' EXIT
+          trap 'docker logs reel-verifier-ci || true; docker rm -f reel-verifier-ci || true' EXIT
 
           for _ in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:18000/health > health.json; then
-              ready_status="$(curl --silent --output ready.json --write-out '%{http_code}' http://127.0.0.1:18000/ready)"
-              if [ "$ready_status" != "503" ]; then
-                echo "Expected /ready to return 503 during provisioning; got $ready_status" >&2
-                cat ready.json >&2
-                exit 1
-              fi
-              cat health.json
-              exit 0
+              break
             fi
             sleep 1
           done
-          echo "Container did not bind Render-style dynamic port before provisioning" >&2
-          exit 1
+          if ! curl --fail --silent http://127.0.0.1:18000/health > health.json; then
+            echo "Container did not bind Render-style dynamic port before provisioning" >&2
+            exit 1
+          fi
+
+          startup_status="$(curl --silent --output startup.json --write-out '%{http_code}' http://127.0.0.1:18000/startup-ready)"
+          if [ "$startup_status" != "503" ]; then
+            echo "Expected /startup-ready to return 503 during provisioning; got $startup_status" >&2
+            cat startup.json >&2
+            exit 1
+          fi
+
+          for _ in $(seq 1 30); do
+            startup_status="$(curl --silent --output startup.json --write-out '%{http_code}' http://127.0.0.1:18000/startup-ready)"
+            if [ "$startup_status" = "200" ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$startup_status" != "200" ]; then
+            echo "Expected /startup-ready to return 200 after provisioning; got $startup_status" >&2
+            cat startup.json >&2
+            exit 1
+          fi
+          if [ "$(docker inspect --format '{{.State.OOMKilled}}' reel-verifier-ci)" != "false" ]; then
+            echo "The cloud container exceeded its 512 MB memory limit" >&2
+            exit 1
+          fi
+          cat health.json
+          cat startup.json
 
   flutter-web:
     runs-on: ubuntu-latest

@@ -1,7 +1,7 @@
 """
 Fact-check adapter for the active verification engine.
 
-The engine evaluates extracted claims with the configured local LLM and
+The engine evaluates extracted claims with the configured language model and
 external evidence. Concrete verdicts with valid retrieved-source citations
 are evidence-backed model assessments and should still be presented with their
 citations and confidence.
@@ -34,19 +34,22 @@ def _resolve_verification_llm():
     return _verification_llm
 
 
-def verify_claims(claims: List[str]) -> List[ClaimVerification]:
-    """Evaluate extracted claims with the active verification engine."""
+def verify_claims_with_warnings(
+    claims: List[str],
+) -> tuple[List[ClaimVerification], List[str]]:
+    """Evaluate claims and report any loss of model-backed assessment."""
     if not claims:
-        return []
-    
+        return [], []
+
     print(f"[Verification Engine] Verifying {len(claims)} claims...")
-    
+
     try:
         results = verify_claims_active(
             claims, llm=_resolve_verification_llm()
         )
-        
+
         verifications = []
+        provider_failed = False
         for r in results:
             sources = [
                 VerificationSource(**source)
@@ -55,6 +58,9 @@ def verify_claims(claims: List[str]) -> List[ClaimVerification]:
             ]
             source_title = sources[0].title if sources else None
             source_url = sources[0].url if sources else None
+            provider_failed = provider_failed or bool(
+                r.get("provider_failed", False)
+            )
 
             verifications.append(ClaimVerification(
                 claim=r["claim"],
@@ -66,14 +72,20 @@ def verify_claims(claims: List[str]) -> List[ClaimVerification]:
                 source_url=source_url,
                 sources=sources,
             ))
-        
+
+        warnings = []
+        if provider_failed:
+            warnings.append(
+                "The verification model could not assess one or more claims; "
+                "those results are shown as Insufficient Evidence."
+            )
+
         print(f"[Verification Engine] Completed {len(verifications)} verifications")
-        return verifications
-        
+        return verifications, warnings
+
     except Exception as e:
         print(f"[Verification Engine] Error: {e}")
-        # Fallback to basic response
-        return [
+        verifications = [
             ClaimVerification(
                 claim=claim,
                 status="Insufficient Evidence",
@@ -86,6 +98,15 @@ def verify_claims(claims: List[str]) -> List[ClaimVerification]:
             )
             for claim in claims
         ]
+        return verifications, [
+            "The verification engine could not assess the extracted claims."
+        ]
+
+
+def verify_claims(claims: List[str]) -> List[ClaimVerification]:
+    """Evaluate extracted claims with the active verification engine."""
+    verifications, _warnings = verify_claims_with_warnings(claims)
+    return verifications
 
 
 # Backwards compatibility - old Google Fact Check function

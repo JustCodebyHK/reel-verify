@@ -67,7 +67,11 @@ def test_verify_reel_runs_pipeline_and_ignores_client_cookie_paths(
             extracted_claims=[],
         ),
     )
-    monkeypatch.setattr(main_module, "verify_claims", lambda claims: [])
+    monkeypatch.setattr(
+        main_module,
+        "verify_claims_with_warnings",
+        lambda claims: ([], []),
+    )
 
     response = TestClient(app).post(
         "/verify-reel",

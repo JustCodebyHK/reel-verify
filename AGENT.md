@@ -38,10 +38,14 @@ Windows developer machines:
    - Runtime: CUDA-offloaded quantized Qwen GGUF inference, keeping total VRAM
      under 5.2 GB.
 
-The cloud deployment intentionally uses CPU-only PyTorch and a smaller quantized
-Qwen GGUF model. The current analyzer is text-only; visual conclusions come from
-the dedicated image-forensics detector, and on-screen OCR is an optional future
-capability rather than a claimed current output.
+The cloud deployment targets Render's free 512 MB instance. It uses a quantized
+ONNX image-forensics model, Faster Whisper Tiny with INT8 CPU inference, and
+the hosted Gemini API for claim extraction and evidence interpretation. No
+PyTorch, Transformers, llama.cpp, or local GGUF model is installed in the cloud
+image. Local development retains the CUDA-capable PyTorch/Transformers and
+OpenAI Whisper path. The current analyzer is text-only; visual conclusions come
+from the dedicated image-forensics detector, and on-screen OCR is an optional
+future capability rather than a claimed current output.
 
 ## 3. Repository map
 
@@ -54,9 +58,10 @@ reel-verifier/
 │   ├── app/
 │   │   ├── main.py                   # FastAPI routes and request orchestration
 │   │   ├── downloader.py             # yt-dlp Instagram media downloader
-│   │   ├── vision_forensics.py       # Keyframes and image-forensics classifier
-│   │   ├── audio_transcriber.py      # OpenAI Whisper + FFmpeg transcription
-│   │   ├── vlm_analyzer.py           # Quantized Qwen GGUF claim extraction
+│   │   ├── vision_forensics.py       # Keyframes and ONNX/PyTorch image forensics
+│   │   ├── audio_transcriber.py      # Faster Whisper / OpenAI Whisper transcription
+│   │   ├── gemini_client.py          # Hosted Gemini chat adapter
+│   │   ├── vlm_analyzer.py           # Gemini or Qwen claim extraction
 │   │   ├── web_sources.py            # Wikipedia and Google Fact Check retrieval
 │   │   ├── verification_engine.py    # Evidence-aware verdicts and citations
 │   │   ├── fact_checker.py           # Verification-engine API adapter
@@ -77,15 +82,19 @@ reel-verifier/
 - Keep model paths and model identifiers environment-configurable; never embed a
   developer-specific absolute path.
 - Load large models lazily where practical and keep `/health` as liveness.
-  Bind Render's dynamic `PORT` before provisioning models in the background;
-  Render uses `/ready` to require the detector, Whisper, GGUF, and enabled LLM.
-- Run model provisioning in the service runtime where the Render persistent disk
-  is mounted. Render pre-deploy compute cannot access that disk.
+  Bind Render's dynamic `PORT` before verifying models in the background;
+  Render uses the local-only `/startup-ready` endpoint as its deployment gate,
+  while `/ready` validates the detector, Whisper, language-model provider,
+  and successful provisioning marker.
+- Bake pinned, checksum-verified cloud model artifacts into the Docker image.
+  Render's free tier has no persistent disk, so runtime downloads are only a
+  repair path for damaged or missing artifacts, not the normal cold-start
+  path.
 - Restrict downloads to validated public Instagram Reel/post HTTP(S) URLs.
   Ignore client-supplied cookie paths; use only server-side configuration.
-- Serialize stateful model inference. The CPU deployment permits one full
-  verification job at a time while frame extraction and transcription run in
-  parallel within that job.
+- Serialize stateful model inference. The cloud deployment permits one full
+  verification job at a time and releases the Whisper and ONNX models between
+  stages so they are never resident together.
 - Keep secrets in Render/GitHub environment secrets. Never commit `.env`,
   cookies, signing keys, or API keys.
 - Release Android artifacts with the dedicated upload key. A release build must

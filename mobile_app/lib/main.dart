@@ -172,10 +172,14 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
   }
 
   Widget _buildReportCard(Map<String, dynamic> report) {
-    final score = (report['ai_visual_fake_score'] as num).toDouble();
+    final rawScore = report['ai_visual_fake_score'];
+    final score = rawScore is num ? rawScore.toDouble() : null;
     final verdict = report['visual_verdict'] as String;
     final findings = report['vlm_findings'] as Map<String, dynamic>;
     final claims = (report['fact_checks'] as List<dynamic>?) ?? [];
+    final warnings =
+        (report['capability_warnings'] as List<dynamic>?)?.cast<String>() ??
+            const <String>[];
 
     return Card(
       child: Padding(
@@ -183,9 +187,25 @@ class _VerifierHomeScreenState extends State<VerifierHomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Visual AI Risk: ${(score * 100).toStringAsFixed(1)}%',
-                style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              score == null
+                  ? 'Visual AI Risk: Unavailable'
+                  : 'Visual AI Risk: ${(score * 100).toStringAsFixed(1)}%',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             Text(verdict),
+            if (warnings.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ...warnings.map(
+                (warning) => Text(
+                  warning,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: Colors.orange.shade200),
+                ),
+              ),
+            ],
             const Divider(),
             Text('Summary', style: Theme.of(context).textTheme.titleSmall),
             Text(findings['summary'] ?? ''),
